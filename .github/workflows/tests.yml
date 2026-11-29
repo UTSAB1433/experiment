@@ -21,7 +21,9 @@ jobs:
       - name: No dependency install needed
         run: echo "The core suite uses only the Node standard library."
       - name: Run the tests
-        run: node --test 2>&1 | tee /tmp/test.log
+        shell: bash
+        # pipefail keeps node's real status; tee is only there to capture the report.
+        run: set -o pipefail && node --test 2>&1 | tee /tmp/test.log
       - name: Report the failing tests
         if: failure()
         run: |
