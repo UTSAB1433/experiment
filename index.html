@@ -2115,7 +2115,7 @@ function createMqttDb(room){
   // answering (or drops its retained save) must not keep a campaign offline.
   const PROBE_AFTER = 2;
   const clients = new Set(), floors = new Map(); // warnings survive a redial, but are never published as saves
-  let active = null, onSnap = null, dead = false, conflict = false, idleRounds = 0;
+  let active = null, onSnap = null, dead = false, conflict = false, idleRounds = 0, widened = false;
   let kaTimer, pongTimer, retryTimer, retryDelay = RETRY_MS, claimNo = 0;
   let bc = null;
   const emitSnap = st => { if(onSnap) onSnap({exists:!!st, data:() => st}); };
@@ -2202,6 +2202,16 @@ function createMqttDb(room){
     const probes = [...clients]; if(probes.some(c => !c.done)) return;
     const copies = probes.filter(c => c.present), high = Math.max(0,...copies.map(c => c.record?.rev || 0));
     const incomplete = probes.length !== Object.keys(RELAYS).length || probes.some(c => !c.present && !c.echoed);
+    // A pinned relay that answers but has no save at all is not the whole truth: the
+    // room may live on another public broker. When this device (or a peer warning) is
+    // evidence that a save existed, look everywhere before telling the player to wait.
+    const evidence = (backup?.rev || 0) > 0 || floors.size > 0;
+    if(!copies.length && !widened && incomplete && evidence){
+      widened = true; idleRounds = PROBE_AFTER; // next round probes every relay
+      for(const c of clients) discard(c);
+      NET.transport = 'This relay has no save. Checking the other public relays…'; renderAll();
+      clearTimeout(retryTimer); retryTimer = setTimeout(connect, RETRY_MS); return;
+    }
     if(!relayPin && ((!copies.length && incomplete) || Math.max(0,...floors.values()) > high)){
       mode = 'waiting'; waitReason = 'Relay discovery is incomplete. No new board will be created from silence. Use your group’s exact Room invite or reconnect.';
       renderAll(); clearTimeout(retryTimer); retryTimer = setTimeout(connect,4000); return;
@@ -2332,7 +2342,7 @@ function createMqttDb(room){
       try{ publish(c, 'lock', {holder, ts:now, until, token}); }catch(e){ finish(false, e); }
     });
   }
-  NET.reconnect = () => { conflict = false; relayChoices = []; waitReason = ''; connect(); };
+  NET.reconnect = () => { conflict = false; relayChoices = []; waitReason = ''; widened = false; idleRounds = 0; connect(); };
   NET.destroy = () => {
     dead = true; stopRace(); clearInterval(presTimer);
     window.removeEventListener('beforeunload', onUnload);
