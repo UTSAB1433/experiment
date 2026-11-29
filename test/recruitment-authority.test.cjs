@@ -2,7 +2,7 @@
 // what it cannot do — with the reason — rather than finding the control missing.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {launch, live, mockTime, flush, now} = require('../test-support/war-room.cjs');
+const {launch, live, mockTime, flush, now, settle, waitUntil} = require('../test-support/war-room.cjs');
 const RULES = 'mastery-1';
 const ceiling = {man: 10000, gold: 10000, steel: 10000, oil: 10000};
 const team = st => Object.values(st.players)[0].team;
@@ -66,12 +66,9 @@ test('a soldier, diplomat or attack seat holder still cannot raise troops', () =
 
 // --- the interface: controls stay on screen, disabled, and say why -----------------
 const link = 'https://example.test/game/?room=solo-room&rules=' + RULES + '&via=mqtt&relay=emqx';
-// Wait for a condition the engine reaches on its own schedule (PBKDF2 restore and the
-// broker's first answer take a different number of microtask turns per Node build).
-async function until(cond, label) {
-  for (let i = 0; i < 200 && !cond(); i++) await flush();
-  assert.ok(cond(), `timed out waiting for ${label}`);
-}
+// PBKDF2 restore and the broker's first answer need real elapsed time, not just
+// promise turns; `waitUntil` supplies both.
+const until = waitUntil;
 async function open(t, role, team = 'dawn') {
   const session = await signIn('Solo', 'a game password', 'c'.repeat(32));
   const storage = new Map([['eot-profile:v1', JSON.stringify(session)]]);

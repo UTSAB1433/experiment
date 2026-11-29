@@ -3,7 +3,7 @@
 // the signed-in account must still stop the join.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {launch, inspect, live, mockTime, flush, publication, publications} = require('../test-support/war-room.cjs');
+const {launch, inspect, live, mockTime, flush, settle, waitUntil, publication, publications} = require('../test-support/war-room.cjs');
 const RULES = 'mastery-1';
 const address = 'war-006357a41110';
 const page = room => 'https://example.test/game/?room=' + room + '&rules=' + RULES + '&via=mqtt&relay=emqx';
@@ -31,9 +31,7 @@ function signedIn(who) {
   return launch({storage: who.storage, url: page(address), script: live(['mode', 'startingMap', 'account', 'S', 'busy'])});
 }
 // The restored sign-in settles asynchronously, before the room's first answer.
-async function settled(tab) {
-  for (let i = 0; i < 20 && !tab.game.account; i++) await flush();
-}
+const settled = tab => waitUntil(() => tab.game.account, 'the saved sign-in to restore');
 // The relay answers, echoes our request and holds no save: a confirmed empty room.
 async function emptyRoom(tab, t) {
   await flush();
@@ -55,13 +53,14 @@ async function answerDirectory(tab, who, t, card) {
   // publishes `read` only after the broker's CONNACK and SUBACK. Wait for that publish
   // itself: matching the topic prefix would also match the CONNECT packet's client id.
   let dir = null, read = null;
-  for (let i = 0; i < 80 && !read; i++) {
+  for (let i = 0; i < 60 && !read; i++) {
     // The harness never opens a socket by itself: answer the CONNACK handshake on the
-    // lookup's own socket (the room's socket is `tab.sockets[0]`).
+    // lookup's own socket (the room's socket is `tab.sockets[0]`). The join reaches the
+    // lookup after its own lease and awaits, so allow real time as well as promise turns.
     for (const socket of tab.sockets.slice(1)) if (socket.readyState === 0) socket.subscribe();
     dir = tab.sockets.at(-1);
     read = readOn(dir);
-    if (!read) { await flush(); t.mock.timers.tick(75); }
+    if (!read) { await settle(1); t.mock.timers.tick(75); }
   }
   assert.ok(read, 'the join asked the directory for its card');
   dir.receive(publication(prefix + 'read', read.data));
