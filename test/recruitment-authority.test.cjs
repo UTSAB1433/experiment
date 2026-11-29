@@ -66,19 +66,22 @@ test('a soldier, diplomat or attack seat holder still cannot raise troops', () =
 
 // --- the interface: controls stay on screen, disabled, and say why -----------------
 const link = 'https://example.test/game/?room=solo-room&rules=' + RULES + '&via=mqtt&relay=emqx';
+// Wait for a condition the engine reaches on its own schedule (PBKDF2 restore and the
+// broker's first answer take a different number of microtask turns per Node build).
+async function until(cond, label) {
+  for (let i = 0; i < 200 && !cond(); i++) await flush();
+  assert.ok(cond(), `timed out waiting for ${label}`);
+}
 async function open(t, role, team = 'dawn') {
   const session = await signIn('Solo', 'a game password', 'c'.repeat(32));
   const storage = new Map([['eot-profile:v1', JSON.stringify(session)]]);
   const tab = launch({storage, url: link, script: live(['S', 'me', 'account', 'busy'])});
-  t.mock.timers.tick(500);
-  await flush();
+  await until(() => tab.game.account, 'the saved sign-in to restore');
   const socket = tab.sockets[0];
   socket.subscribe();
   await flush();
   socket.message('state', room(role, team, session));
-  await flush();
-  t.mock.timers.tick(150);
-  await flush();
+  await until(() => tab.game.S, 'the confirmed room');
   return tab;
 }
 const panel = tab => tab.$('#panel').innerHTML;
