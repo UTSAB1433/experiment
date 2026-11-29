@@ -96,8 +96,11 @@ module.exports = async function interfaceRoom({
     assert.equal(await chief.locator('[data-act="recruit"]').count(), 77);
     await select(dip, 'NIG');
     await tab(dip, 'troops');
-    assert.match(await dip.locator('#panel').innerText(), /Only staff chiefs can recruit/i);
-    assert.equal(await dip.locator('[data-act="recruit"]').count(), 0);
+    // A diplomat sees every recruit option, disabled and explained.
+    assert.match(await dip.locator('#panel').innerText(), /Diplomat cannot raise troops/i);
+    const dipRecruit = dip.locator('[data-act="recruit"]');
+    assert.ok((await dipRecruit.count()) > 0, 'the recruit options stay on screen');
+    for (const button of await dipRecruit.all()) assert.equal(await button.isDisabled(), true);
     await tab(dip, 'tech');
     assert.doesNotMatch(
       await dip

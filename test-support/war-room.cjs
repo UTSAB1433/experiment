@@ -28,6 +28,20 @@ const room = 'sync-test',
   prefix = 'lands-eot/v1/' + masterWire + '/';
 const ceiling = {man: 10000, gold: 10000, steel: 10000, oil: 10000};
 const flush = () => new Promise(resolve => setImmediate(resolve));
+// The mock clock freezes simulated time, but PBKDF2 and a broker handshake need the
+// real event loop. Captured before mockTime patches globals, so it stays real.
+const realTimeout = setTimeout;
+const settle = async (rounds = 25) => {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise(resolve => realTimeout(resolve, 2));
+    await flush();
+  }
+};
+// Wait for engine state that arrives on its own schedule, with both kinds of turn.
+async function waitUntil(cond, label, rounds = 120) {
+  for (let i = 0; i < rounds && !cond(); i++) await settle(1);
+  assert.ok(cond(), `timed out waiting for ${label}`);
+}
 // Advance the virtual clock in sub-lease steps, allowing the subscription warmup,
 // broker echo and their promise continuations to run in their actual order.
 async function finishOrder(t, promise) {
@@ -364,6 +378,8 @@ module.exports = {
   masterKey,
   ceiling,
   flush,
+  settle,
+  waitUntil,
   finishOrder,
   now,
   mockTime,

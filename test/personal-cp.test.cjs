@@ -72,13 +72,13 @@ test('each priced order checks and charges its issuer, never borrowing a teammat
     s.terr.RIO = {o: 'reich', u: {inf: 5}, f: 0, st: 'bunker'};
     s.terr.BSB.o = order === 'move' ? 'reich' : 'neutral';
     s.terr.DEN.u = {};
-    if (order === 'recruit') s.players.DEB.role = 'chief';
+    if (order === 'recruit') s.players.DEB.role = 'chief'; // leaders and chiefs may recruit; soldiers may not
     s.players.DEB.cp = cost - 0.01;
     const before = structuredClone(s);
     for (const name of ['DEB', 'absent post', 'Anish']) {
       assert.match(
         g.A[order](s, {...actor, name}, payload).err,
-        /command point|staff chief|attack seat/i,
+        /command point|leader or chief|attack seat/i,
         order
       );
       assert.deepEqual(structuredClone(s), before, order);

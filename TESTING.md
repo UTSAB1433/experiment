@@ -30,9 +30,13 @@ Trade terms require two different resources and **positive whole units** on each
 
 ### Command appointments
 
-- The faction leader can appoint up to **four chiefs of staff** in **Council → Posts & field duty**. Only chiefs recruit, in **any faction-owned province**. Open **Recruit here** below the province’s orders, or use the full **Troops** roster. Both count each deployed formation once per saved province, including at Lima. The leader can order attacks but is not a fifth recruiter.
+- The faction leader can appoint up to **four chiefs of staff** in **Council → Posts & field duty**. The **leader and every chief recruit**, in **any faction-owned province** — a two-player room or a solo campaign is therefore never unable to raise troops. Open **Recruit here** below the province’s orders, or use the full **Troops** roster. Both count each deployed formation once per saved province, including at Lima. Diplomats and soldiers cannot recruit.
 - **Six non-leader attack seats plus the leader.** Each chief automatically occupies one seat. The leader can assign or release the remaining seats without changing a soldier's or diplomat's other duties. Promoting an attack-seat holder to chief uses the same seat, not two. Demoting a chief releases it. In an already over-cap v6 roster, original office holders take precedence, then account-key order; extra office holders keep their accounts, titles and CP as soldiers.
 - Every player attack crosses **one map line** from a friendly garrison to an enemy or neutral province. This applies equally to leaders, chiefs and appointed attackers. Start at either end: the picker lists only connected targets or connected friendly garrisons with troops. Dashed sea links also require a group that can cross, just as for friendly moves. Range, crossing ability, personal CP, oil, ceasefires, unit availability and tactics are checked on the locked state before an attack takes effect. A ceasefire removes opposing-faction options, not neutral targets. Move and attack previews explain an illegal crossing before confirmation. Peaceful annexation and independent operations keep their own rules.
+
+### Disabled controls always say why
+
+No command silently disappears from the interface. A post that cannot perform an action still sees its control — **Move units**, **Attack from here**, **Fortify**, the posture row, **Recruit here**, the per-formation recruit options, research levels, the treaty and trade form, and the foreign-province mission list — rendered **disabled**, with the reason attached as a `title` and written out in the panel (`"Soldier cannot raise troops."`). Pressing a disabled control explains itself instead of doing nothing. `test/recruitment-authority.test.cjs` pins both directions: the leader and chief paths work, and every other post sees the full set of controls disabled with a reason while the engine refuses the order.
 
 ## Re-entering the same campaign
 

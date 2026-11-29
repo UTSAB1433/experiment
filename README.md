@@ -16,7 +16,7 @@ Open **Orders** in the **Command desk**. The first card gives you a starting act
 
 | Your post | Try this |
 | --- | --- |
-| Leader | **Open Berlin orders** or **Open Nigeria orders** → **Attack from here**. Pick a connected target and preview the force and oil cost before launching. Use **Council** to appoint teammates; only chiefs can recruit. |
+| Leader | **Open Berlin orders** or **Open Nigeria orders** → **Attack from here**. Pick a connected target and preview the force and oil cost before launching. Raise troops here with **Recruit here**; leaders and their chiefs can both recruit. Use **Council** to appoint teammates. |
 | Chief of staff | Open a friendly province → **Recruit here** to add troops to that garrison. |
 | Soldier | **Open field duty** → **Scavenge +5 Steel**. It costs no command points. All three duties share a personal cooldown. You can also scout foreign provinces. |
 | Diplomat | **Open diplomacy** to offer a trade or ceasefire. To annex by treaty, select a neighboring neutral province with 12 defenders or fewer. |
