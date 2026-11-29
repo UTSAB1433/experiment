@@ -2694,14 +2694,25 @@ async function act(name, payload){
   }
   busy = true; if(needsDesk()) renderDesk(); renderHud();
   try{
-    // A restored session entering an unfamiliar room needs an identity proof,
-    // not a new password prompt. Finish outside the short room write lease.
+    // A restored session entering an unfamiliar room needs an identity proof, not a
+    // new password prompt. Finish outside the short room write lease. The room's own
+    // roster is the authority; the public directory is only a second opinion, because
+    // brokers drop retained cards and that must never lock a real player out.
     if(memberOrder && !profile.verified){
       const epoch=authorityEpoch, current=()=>store===db && epoch===authorityEpoch && profile===account && liveBoard() && S.created===campaign;
-      const card=await directoryRecord(await profileTopic(profile.name),null,current);
-      if(!current()) return;
-      if(card.id!==profile.id || card.name!==profile.name || card.salt!==profile.salt) throw Error('This account changed. Sign in again.');
-      profile.verified=true;
+      if(liveBoard() && memberMatches(S,account)) profile.verified = true; // the room already holds this post
+      else {
+        // The public directory is a second opinion, not a gate. This session was proved
+        // from the password on this device, and the card lives on a free broker that may
+        // drop it or be unreachable. Missing, unreadable or silent is therefore a *miss*:
+        // the player keeps their room. A card that answers and disagrees is a real
+        // conflict and still stops the join.
+        const card = await directoryRecord(await profileTopic(profile.name), null, current).catch(() => null);
+        if(!current()) return;
+        if(card && (card.id!==profile.id || card.name!==profile.name || card.salt!==profile.salt))
+          throw Error('This account changed. Sign in again.');
+        profile.verified = true;
+      }
     }
     const {ref,remote} = await lockedState(store); requireLive(store);
     if(!remote && !canStartEmpty()) throw Error('Wait for the saved room to sync.');

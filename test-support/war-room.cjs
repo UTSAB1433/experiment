@@ -11,6 +11,15 @@ const app = new vm.Script(inline, {filename: 'index.html'});
 // Read engine internals in disposable VMs without publishing a manual AI-turn button/API.
 const inspect = names =>
   new vm.Script(inline.replace('window.__eot = {', `window.__eot = {${names.join(',')},`));
+// Read state that keeps changing after boot: the exported object is a snapshot, so a
+// probe needs live getters instead of the value the engine had at load time.
+const live = (state = []) =>
+  new vm.Script(
+    inline.replace(
+      'window.__eot = {',
+      `window.__eot = {${state.map(n => `get ${n}(){return ${n};},`).join('')}`
+    )
+  );
 const room = 'sync-test',
   RULES = 'mastery-1',
   masterWire = room + ':' + RULES,
@@ -83,6 +92,7 @@ function launch({
   script = app
 } = {}) {
   const sockets = [],
+    session = new Map(storage.get('session') || []),
     channels = [],
     nodes = new Map(),
     events = new Map(),
@@ -239,6 +249,12 @@ function launch({
       setItem: (k, v) => storage.set(k, v),
       removeItem: k => storage.delete(k)
     },
+    // The new-room flow remembers which room this tab is creating.
+    sessionStorage: {
+      getItem: k => session.get(k) ?? null,
+      setItem: (k, v) => session.set(k, v),
+      removeItem: k => session.delete(k)
+    },
     ...(random && {Math: Object.assign(Object.create(Math), {random})}),
     crypto: require('node:crypto').webcrypto,
     TextEncoder,
@@ -258,6 +274,7 @@ function launch({
     channels,
     $,
     storage,
+    session,
     document,
     location,
     dispatch: (type, e) => dispatch(events, type, e),
@@ -355,6 +372,7 @@ module.exports = {
   launch,
   factory,
   inspect,
+  live,
   saved,
   masterySaved,
   legacySaved,
