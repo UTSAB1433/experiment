@@ -119,3 +119,28 @@ test('removing a post works on a v8 room, is logged, and cannot remove yourself'
   assert.ok(tab.game.A.remove(ownerRoom, {name: 'A', now}, {name: 'B'}).err, 'the owner cannot be removed');
   assert.equal(ownerRoom.players.B !== undefined, true);
 });
+
+test('a pinned relay that answers but has no save is widened to the others, not reported as "no save"', async t => {
+  mockTime(t);
+  // The device confirmed revision 20 earlier; the pinned relay has since lost the room.
+  const storage = new Map();
+  const link20 = link.replace('rev=62', 'rev=20');
+  storage.set('eot-last-room:v1:/game', new URL(link20).search);
+  storage.set('eot-live-state:friends:' + RULES + '|mqtt|emqx', JSON.stringify(board(20)));
+  const tab = launch({storage, url: link20, identity: who});
+  assert.deepEqual(tab.sockets.map(s => new URL(s.url).hostname), ['broker.emqx.io'], 'the pinned relay is tried first');
+
+  // The pinned relay works normally — it just has nothing retained for this room.
+  tab.sockets.at(-1).subscribe();
+  await flush();
+  // The empty answer settles discovery, then one short retry elapses before widening.
+  for (const ms of [600, 600, 1200]) { t.mock.timers.tick(ms); await flush(); }
+
+  // It must now also ask the other brokers instead of concluding the campaign is gone.
+  const hosts = new Set(tab.sockets.map(s => new URL(s.url).hostname));
+  assert.ok(hosts.size > 1, 'a silent-but-empty pinned relay must not end the search');
+  assert.ok(
+    !/reported no confirmed save/i.test(text(tab.$('#banner'))),
+    'the player is not told the room is empty while another relay may hold it'
+  );
+});
