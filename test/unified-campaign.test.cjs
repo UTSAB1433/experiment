@@ -324,8 +324,11 @@ for (const team of ['dawn', 'reich'])
     same(full, st);
     const tid = team === 'reich' ? 'BER' : 'NIG',
       unit = team === 'reich' ? 'inf' : 'bd_init';
-    for (const name of [one, two, extra, lead.name])
-      assert.match(g.A.recruit(st, ctx(team, name), {tid, unit, n: 1, quote: ceiling}).err, /staff chief/);
+    // Rank and file, and an attack seat holder, still cannot recruit...
+    for (const name of [one, two, extra])
+      assert.match(g.A.recruit(st, ctx(team, name), {tid, unit, n: 1, quote: ceiling}).err, /leader or chief/);
+    // ...but the faction leader now can, with or without chiefs appointed.
+    assert.ok(g.A.recruit(st, ctx(team, lead.name), {tid, unit, n: 1, quote: ceiling}).ok);
     const ch = chief(team);
     st.terr.SUV.o = team;
     assert.ok(g.A.recruit(st, ctx(team, ch), {tid: 'SUV', unit, n: 1, quote: ceiling}).ok);
@@ -373,8 +376,13 @@ test('a concurrent appointment gets the last slot, not a stale Council order; re
   granted.rev++;
   fighter.relay.message('state', granted);
   fighter.tab.click('sel', {id: 'BER'});
-  assert.match(fighter.tab.$('#panel').innerHTML, /Attack from here/);
-  assert.doesNotMatch(fighter.tab.$('#panel').innerHTML, /Recruit here|Move units/);
+  const seatPanel = fighter.tab.$('#panel').innerHTML;
+  // An attack seat grants attacks and nothing else — but the other commands stay on
+  // screen, disabled and labelled, instead of disappearing.
+  assert.match(seatPanel, /data-m="attack" >Attack from here/);
+  assert.match(seatPanel, /disabled title="Soldier cannot move units\."/);
+  assert.match(seatPanel, /data-act="recruitlist"[^>]*disabled/);
+  assert.match(seatPanel, /Soldier cannot raise troops\./);
   fighter.tab.click('open', {m: 'attack'});
   assert.deepEqual(pickerIds(fighter.tab), ['DEN']); // Berlin has just one foreign neighbor.
   fighter.tab.change('attackplace', 'TOK');

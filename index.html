@@ -864,8 +864,12 @@ const PERM = {
   soldier:['contribute','spy']
 };
 const MAX_CHIEFS = 4, MAX_ATTACKERS = 6;
-// Recruitment is the exception to the leader's general command authority.
-const can = (role, p) => PERM[role] === '*' ? p !== 'recruit' : (PERM[role] || []).includes(p);
+const can = (role, p) => PERM[role] === '*' ? true : (PERM[role] || []).includes(p);
+// What each permission is called in a refusal, so a disabled control can say why.
+const PERMIT_TEXT = {recruit:'raise troops', move:'move units', attack:'order attacks', fort:'fortify', stance:'set a posture',
+  research:'buy research', spy:'run spies', honey:'run a honeytrap', sabotage:'sabotage', decap:'decapitate',
+  annex:'annex by treaty', dip:'negotiate', contribute:'do field duty'};
+const roleCannot = (role, act) => `${role && ROLES[role] ? ROLES[role] : 'This post'} cannot ${PERMIT_TEXT[act] || act}.`;
 const postCan = (pl,p) => !!pl && (can(pl.role,p) || (p === 'attack' && pl.attackSeat === true));
 const usesAttackSeat = pl => pl.role !== 'leader' && postCan(pl,'attack');
 function seats(players,team){
@@ -1228,7 +1232,7 @@ A.contribute = (s, c, p) => {
 };
 A.recruit = (s, c, p) => {
   const issuer = s.players[c.name];
-  if(issuer?.team !== c.team || !postCan(issuer,'recruit')) return {err:'Only a staff chief may recruit.'};
+  if(issuer?.team !== c.team || !postCan(issuer,'recruit')) return {err:'Only a leader or chief of staff may raise troops.'};
   const t = s.terr[p.tid], U = UNITS[p.unit], n = p.n;
   if(!Number.isInteger(n) || n < 1 || n > 20) return {err:'Choose a valid recruitment quantity.'};
   if(!t || t.o !== c.team) return {err:'You can only recruit in your own territory.'};
@@ -3050,11 +3054,14 @@ function troopStatsHtml(s, team, u){
   const stat = k => Number(trainedStat(s, team, u, k).toFixed(2));
   return `<span class="cost" title="Per unit, including doctrine and mastery; before situational bonuses">ATK ${stat('atk')} · DEF ${stat('def')}</span>`;
 }
-function recruitButtons(team, u, unlocked, each, have){
+// Every option stays on screen. A control that cannot be used is disabled and its
+// reason is attached, so a player never has to guess why nothing happened.
+function recruitButtons(team, u, unlocked, each, have, block = ''){
   const max = UNITS[u].max, bulkDiscount = talentFor(u).discount && masteryRank(S.teams[team], u, 'talent') > 0;
   return (max === 1 ? [1] : [1, 5]).map(n => {
     const cost = n === 1 ? each : recruitCost(S, team, u, n), label = priceText(cost);
-    return `<button class="btn sm" data-act="recruit" data-u="${u}" data-n="${n}" title="${label} + 1 command point" aria-label="Recruit ${n} ${esc(UNITS[u].n)} for ${label} and 1 command point" ${unlocked && (!max || have + n <= max) ? priceAttrs(cost, 1) : 'disabled'}>+${n}${n > 1 && bulkDiscount ? ` <small>(${label})</small>` : ''}</button>`;
+    const full = !!max && have + n > max, why = block || (full ? (UNITS[u].limitMsg || `Only ${max} ${UNITS[u].n} may exist at a time.`) : '');
+    return `<button class="btn sm" data-act="recruit" data-u="${u}" data-n="${n}" title="${why || label + ' + 1 command point'}" aria-label="Recruit ${n} ${esc(UNITS[u].n)}${why ? ' — ' + esc(why) : ` for ${label} and 1 command point`}" ${unlocked && !why ? priceAttrs(cost, 1) : 'disabled'}>+${n}${n > 1 && bulkDiscount ? ` <small>(${label})</small>` : ''}</button>`;
   }).join('');
 }
 function refreshPrices(view, root = document){
@@ -3303,9 +3310,11 @@ function nationDirectory(){
     <div class="mut sm" style="margin-top:6px">Tap any nation or capital to select it and center the map on it.</div>
   </div>`;
 }
-function orderRecruitment(team){
-  const open = ui.recruitAt === sel;
-  const toggle = `<button class="btn sm" data-act="recruitlist" aria-controls="order-recruits" aria-expanded="${open}"><span aria-hidden="true">${open ? '▾' : '▸'}</span> Recruit here · 1 command point</button>`;
+function orderRecruitment(team, block = ''){
+  // The control is always drawn. When the post cannot recruit it stays disabled and
+  // says why, rather than silently vanishing from the province card.
+  const open = !block && ui.recruitAt === sel;
+  const toggle = `<button class="btn sm" data-act="recruitlist" aria-controls="order-recruits" aria-expanded="${open}" ${block ? `disabled title="${esc(block)}"` : ''}><span aria-hidden="true">${open ? '▾' : '▸'}</span> Recruit here · 1 command point</button>${block ? `<div class="sm mut" role="status">${esc(block)}</div>` : ''}`;
   if(!open) return `<section class="card">${toggle}<div id="order-recruits" hidden></div></section>`;
   const counts = forceCounts(S,team);
   const list = divsFor(team), curDiv = list.includes(ui.div) ? ui.div : 'all';
@@ -3339,7 +3348,7 @@ function ordersBriefing(){
     title='Explore the campaign'; text='Choose your post to give orders, or use the directory below to inspect a province.';
     actions=deskButton('switch','Choose your post',true);
   } else if(role==='leader'){
-    title='Lead your faction'; text='Open a friendly garrison to plan an attack along one map line. To recruit troops, appoint a teammate as Chief of staff in Council.';
+    title='Lead your faction'; text='Open a friendly garrison to raise troops and plan an attack along one map line. Appointing a Chief of staff in Council lets a teammate recruit too.';
     actions=garrison+link('council','Manage posts');
   } else if(role==='chief'){
     title='Prepare your garrison'; text='Open a friendly province and choose Recruit here to raise troops. Use Attack from here to preview an advance before spending points.';
@@ -3379,44 +3388,78 @@ function panelOrders(){
   if(!team) return h + garrison + `<div class="card sm mut">Choose your post (top right) to give orders.</div>`;
   const now = Date.now(), routes = attackRoutes(S,team,sel,now), mayAttack = postCan(S.players[me.name],'attack');
   if(mine){
+    // Every command appears for a friendly province. What this post may not do is
+    // disabled and labelled, so nothing silently disappears from the orders card.
+    const noMove = !can(role, 'move'), noFort = !can(role, 'fort'), noStance = !can(role, 'stance');
+    const why = act => postCan(S.players[me.name], act) ? '' : roleCannot(role, act);
+    const blocked = btn => /\sdisabled\b/.test(btn);
     let ord = '<div class="row">';
     const moveReason = !total(t.u) ? 'This garrison has no troops to move.' : !neighbors(S,sel).some(n => S.terr[n.id].o === team) ? 'Moves need a connected friendly province.' : '';
-    if(can(role, 'move')) ord += `<button class="btn pri" data-act="open" data-m="move" ${moveReason ? 'disabled' : ''}>Move units</button>`;
-    if(mayAttack) ord += `<button class="btn pri" data-act="open" data-m="attack" ${routes.length ? '' : 'disabled'}>Attack from here</button>`;
-    if(can(role, 'fort')){
+    if(!noMove) ord += `<button class="btn pri" data-act="open" data-m="move" ${moveReason ? 'disabled' : ''}>Move units</button>`;
+    else ord += `<button class="btn" disabled title="${esc(why('move'))}" aria-label="Move units — ${esc(why('move'))}">Move units</button>`;
+    if(postCan(S.players[me.name],'attack')) ord += `<button class="btn pri" data-act="open" data-m="attack" ${routes.length ? '' : 'disabled'}>Attack from here</button>`;
+    else ord += `<button class="btn" disabled title="${esc(why('attack'))}" aria-label="Attack from here — ${esc(why('attack'))}">Attack from here</button>`;
+    if(!noFort){
       const cost = fortCost(t.f);
       ord += `<button class="btn" data-act="fort" data-rank="${t.f + 1}" ${t.f >= 3 ? 'disabled' : priceAttrs(cost, 1)}>Fortify ${t.f < 3 ? `(${cost.steel}S)` : '(max)'}</button>`;
-    }
+    } else ord += `<button class="btn" disabled title="${esc(why('fort'))}" aria-label="Fortify — ${esc(why('fort'))}">Fortify</button>`;
     ord += '</div>';
-    if(moveReason && can(role,'move')) ord += `<div class="sm mut">${moveReason}</div>`;
-    if(mayAttack && !routes.length && (total(t.u) || !can(role,'move'))) ord += `<div class="sm mut">${!total(t.u) ? 'This garrison has no troops to send.' : neighbors(S,sel).map(n=>attackBlock(S,team,n.id,now)).find(Boolean) || 'No foreign province is connected to this garrison.'}</div>`;
-    if(can(role, 'stance')) ord += `<div class="sm mut" style="margin:10px 0 4px">Defensive posture · 1 command point. The enemy must guess it.</div><div class="seg">${Object.keys(STANCES).map(k => `<button class="${t.st === k ? 'on' : ''}" data-act="stance" data-k="${k}" ${k === t.st ? 'disabled' : priceAttrs({}, 1)}>${STANCES[k]}</button>`).join('')}</div>`;
-    if(mayAttack || ['move','fort','stance'].some(action=>can(role,action))) h += `<div class="card"><h3>Orders</h3>${ord}</div>`;
-    if(!mayAttack && !can(role, 'move')) h += `<div class="card sm mut">As ${ROLES[role]} you cannot command troops. ${can(role,'dip') ? '<button class="btn sm" data-act="tab" data-k="dip">Open diplomacy</button>' : '<button class="btn sm" data-act="tab" data-k="council">Open field duty</button>'}</div>`;
+    if(moveReason && !noMove) ord += `<div class="sm mut">${moveReason}</div>`;
+    if(postCan(S.players[me.name],'attack') && !routes.length) ord += `<div class="sm mut">${!total(t.u) ? 'This garrison has no troops to send.' : neighbors(S,sel).map(n=>attackBlock(S,team,n.id,now)).find(Boolean) || 'No foreign province is connected to this garrison.'}</div>`;
+    if(noStance) ord += `<div class="sm mut" style="margin:10px 0 4px">Defensive posture · ${esc(why('stance'))}</div><div class="seg">${Object.keys(STANCES).map(k => `<button disabled aria-label="${STANCES[k]} posture — ${esc(why('stance'))}">${STANCES[k]}</button>`).join('')}</div>`;
+    else ord += `<div class="sm mut" style="margin:10px 0 4px">Defensive posture · 1 command point. The enemy must guess it.</div><div class="seg">${Object.keys(STANCES).map(k => `<button class="${t.st === k ? 'on' : ''}" data-act="stance" data-k="${k}" ${k === t.st ? 'disabled' : priceAttrs({}, 1)}>${STANCES[k]}</button>`).join('')}</div>`;
+    // The card now always carries the commands, so only the reasons are conditional.
+    h += `<div class="card"><h3>Orders</h3>${ord}</div>`;
     h += garrison;
-    if(can(role,'recruit')) h += orderRecruitment(team);
+    h += orderRecruitment(team, !can(role,'recruit') ? roleCannot(role,'recruit') : S.win ? 'Recruitment is closed: the war has ended.' : '');
   } else {
-    let a = '<div class="row">';
-    if(mayAttack) a += `<button class="btn pri" data-act="open" data-m="attack" data-to="${sel}" ${routes.length ? '' : 'disabled'}>Attack</button>`;
+    // Foreign and neutral provinces get the same treatment: the mission list is
+    // complete for every post, and anything this post may not do is disabled with
+    // its reason instead of being left out.
+    const off = act => can(role, act) ? '' : roleCannot(role, act);
+    const locked = (label, why) => `<button class="btn" disabled title="${esc(why)}" aria-label="${esc(label)} — ${esc(why)}">${label}</button>`;
+    let a = '<div class="row">', notes = '';
+    if(postCan(S.players[me.name],'attack')) a += `<button class="btn pri" data-act="open" data-m="attack" data-to="${sel}" ${routes.length ? '' : 'disabled'}>Attack</button>`;
+    else a += locked('Attack', off('attack'));
     if(can(role, 'spy')) a += `<button class="btn" data-act="spy" ${priceAttrs({gold:10}, 2)}>Spy · 2cp 10G</button>`;
-    if(can(role, 'honey') && t.o !== 'neutral') a += `<button class="btn" data-act="honey" ${priceAttrs({gold:20}, 3)}>Honeytrap · 3cp 20G</button>`;
-    if(can(role, 'sabotage') && S.teams[team].tech.intel >= 2) a += `<button class="btn" data-act="sabotage" ${priceAttrs({gold:25}, 3)}>Sabotage · 3cp 25G</button>`;
-    if(can(role, 'decap') && t.o !== 'neutral' && S.teams[team].tech.intel >= 4) a += `<button class="btn" data-act="decap" title="A successful strike razes the fort and costs one enemy officer up to 6 CP" ${priceAttrs({gold:60}, 4)}>Decapitate · 4cp 60G</button>`;
-    if(can(role, 'annex') && t.o === 'neutral'){
-      const gold = annexCost(S, team, total(t.u)), reason = annexBlock(S,team,sel);
-      a += `<button class="btn" data-act="annex" ${reason ? 'disabled aria-describedby="annex-note"' : priceAttrs({gold}, 2)}>Annex by treaty · ${gold} gold + 2 CP</button>${reason ? `<span id="annex-note" class="sm mut">${reason}</span>` : ''}`;
+    else a += locked('Spy', off('spy'));
+    if(t.o !== 'neutral'){
+      if(can(role, 'honey')) a += `<button class="btn" data-act="honey" ${priceAttrs({gold:20}, 3)}>Honeytrap · 3cp 20G</button>`;
+      else a += locked('Honeytrap', off('honey'));
+      const intel = S.teams[team].tech.intel;
+      if(can(role, 'sabotage')){
+        a += intel >= 2 ? `<button class="btn" data-act="sabotage" ${priceAttrs({gold:25}, 3)}>Sabotage · 3cp 25G</button>`
+          : `<button class="btn" disabled title="Sabotage needs Military intelligence level 2.">Sabotage · needs intel 2</button>`;
+      } else a += locked('Sabotage', off('sabotage'));
+      if(can(role, 'decap')){
+        a += intel >= 4 ? `<button class="btn" data-act="decap" title="A successful strike razes the fort and costs one enemy officer up to 6 CP" ${priceAttrs({gold:60}, 4)}>Decapitate · 4cp 60G</button>`
+          : `<button class="btn" disabled title="Decapitation needs Military intelligence level 4.">Decapitate · needs intel 4</button>`;
+      } else a += locked('Decapitate', off('decap'));
+    }
+    if(t.o === 'neutral'){
+      const gold = annexCost(S, team, total(t.u)), reason = annexBlock(S,team,sel) || (!can(role,'annex') ? off('annex') : '');
+      a += `<button class="btn" data-act="annex" ${reason ? 'disabled aria-describedby="annex-note"' : priceAttrs({gold}, 2)}>Annex by treaty · ${gold} gold + 2 CP</button>`;
+      if(reason) notes += `<span id="annex-note" class="sm mut">${esc(reason)}</span>`;
     }
     a += '</div>';
-    if(mayAttack && !routes.length) a += `<div class="sm mut" style="margin-top:8px">${attackBlock(S,team,sel,now) || 'No friendly troops border this territory. Move an army up first.'}</div>`;
-    h += `<div class="card"><h3>Operations</h3>${a}</div>` + garrison;
+    if(postCan(S.players[me.name],'attack') && !routes.length) notes += `<div class="sm mut" style="margin-top:8px">${attackBlock(S,team,sel,now) || 'No friendly troops border this territory. Move an army up first.'}</div>`;
+    h += `<div class="card"><h3>Operations</h3>${a}${notes}</div>` + garrison;
   }
   return h;
 }
 function panelTroops(){
   const team = myTeam() || 'reich';
   const list = divsFor(team), curDiv = list.includes(ui.tdiv) ? ui.tdiv : 'all';
-  const counts = forceCounts(S,team);
-  const canRec = myTeam() && sel && S.terr[sel].o === team && can(myRole(), 'recruit') && !S.win;
+  const counts = forceCounts(S,team), my = !!myTeam(), role = myRole();
+  // Why a recruit control is unavailable. Every branch names the real cause, so the
+  // disabled buttons below always explain themselves instead of disappearing.
+  const recBlock = !my ? 'Choose your post to raise troops.'
+    : S.win ? 'Recruitment is closed: the war has ended.'
+    : !can(role, 'recruit') ? `${roleCannot(role, 'recruit')} Ask your leader for a command post.`
+    : !sel ? 'Select one of your territories to recruit.'
+    : S.terr[sel].o !== team ? 'You can only recruit in a province your faction holds.'
+    : '';
+  const canRec = !recBlock;
   let passHtml = '';
   if(team === 'dawn'){
     const b = dawnBonuses(S);
@@ -3442,11 +3485,11 @@ function panelTroops(){
         <div class="sm mut" style="margin:3px 0">${esc(U.desc)}</div>
         ${U.abil ? `<div class="abil">Special Ability: ${esc(U.abil)}</div>` : ''}
         <button class="btn sm" data-act="showmastery" data-u="${u}" aria-label="Research abilities for ${esc(U.n)}">Research abilities</button>
-        <div class="row sb" style="margin-top:4px"><div>${costHtml(cost)} <span class="cost">each</span> ${troopStatsHtml(S, team, u)}</div>${canRec ? `<div class="row">${recruitButtons(team, u, ok, cost, have)}</div>` : ''}</div>
+        <div class="row sb" style="margin-top:4px"><div>${costHtml(cost)} <span class="cost">each</span> ${troopStatsHtml(S, team, u)}</div><div class="row">${recruitButtons(team, u, ok && my, cost, have, recBlock)}</div></div>
       </div>`;
     }).join('') + `</div>`;
   }).join('');
-  return `<div class="card sm"><div class="row sb"><h3>Troops &amp; Divisions</h3><span class="mut sm">${canRec ? `Recruiting in ${esc(TD[sel].name)}` : S.win ? 'Recruitment is closed: the war has ended.' : !can(myRole(),'recruit') ? 'Only staff chiefs can recruit.' : 'Select one of your territories to recruit'}</span></div>${divBarHtml('tdiv', curDiv, team)}</div>${passHtml}${sections}`;
+  return `<div class="card sm"><div class="row sb"><h3>Troops &amp; Divisions</h3><span class="mut sm">${canRec ? `Recruiting in ${esc(TD[sel].name)}` : esc(recBlock)}</span></div>${divBarHtml('tdiv', curDiv, team)}</div>${passHtml}${sections}`;
 }
 function frontList(){
   const team = myTeam() || 'reich'; const rows = linksOf(S).filter(l => { const a = S.terr[l.a].o, b = S.terr[l.b].o; return a !== b && a !== 'neutral' && b !== 'neutral'; }).map(l => { const mineA = S.terr[l.a].o === team; const my = mineA ? l.a : l.b, en = mineA ? l.b : l.a; return `<div class="row sb"><button class="chip" data-act="sel" data-id="${my}">${esc(TD[my].name)}</button><span class="mut">faces</span><button class="chip" data-act="sel" data-id="${en}">${esc(TD[en].name)}</button></div>`; }).join('');
@@ -3485,12 +3528,14 @@ function masteryPanel(team, canResearch){
   }).join('');
 }
 function panelTech(){
-  const team = myTeam() || 'reich', T = S.teams[team]; const can_ = can(myRole(), 'research') && myTeam() && !S.win;
+  const team = myTeam() || 'reich', T = S.teams[team];
+  const blocked = !myTeam() ? 'Choose your post to buy research.' : !can(myRole(), 'research') ? roleCannot(myRole(), 'research') : S.win ? 'Research is closed: the war has ended.' : '';
+  const can_ = !blocked;
   const nav = `<div class="research-nav"><span class="research-kicker">${TEAMS[team].short} / Research bureau</span><div class="seg" role="group" aria-label="Research branches">${[['doctrine','Faction doctrines'],['mastery','Troop mastery']].map(([key, label]) => `<button data-act="researchbranch" data-k="${key}" class="${ui.researchBranch === key ? 'on' : ''}" aria-pressed="${ui.researchBranch === key}">${label}</button>`).join('')}</div></div>`;
-  if(ui.researchBranch === 'mastery') return nav + masteryPanel(team, can_);
-  return nav + `<div class="sm mut">Research costs gold, steel and oil, and applies instantly. Leaders and chiefs of staff can buy it.</div><div class="card sm"><b style="color:${TEAMS[team].css}">${TEAMS[team].name}:</b> ${TEAMS[team].flavor}</div>` + TKEYS.map(k => {
+  if(ui.researchBranch === 'mastery') return nav + (blocked ? `<div class="sm mut" role="status">${esc(blocked)}</div>` : '') + masteryPanel(team, can_);
+  return nav + `<div class="sm mut">Research costs gold, steel and oil, and applies instantly. Leaders and chiefs of staff can buy it.</div>${blocked ? `<div class="sm mut" role="status">${esc(blocked)}</div>` : ''}<div class="card sm"><b style="color:${TEAMS[team].css}">${TEAMS[team].name}:</b> ${TEAMS[team].flavor}</div>` + TKEYS.map(k => {
     const L = T.tech[k], nx = L + 1, cost = researchCost(S, team, nx);
-    return `<div class="card tech"><div><b>${TECH[k].n}</b> <span style="margin-left:6px">${[1,2,3,4].map(i => `<span class="pip ${L >= i ? 'on' : ''}"></span>`).join('')}</span></div>${L >= 4 ? '<span class="mut sm">Maxed</span>' : `<button class="btn sm" ${can_ ? priceAttrs(cost) : 'disabled'} data-act="research" data-k="${k}" data-rank="${nx}">Level ${nx} ${costHtml(cost)}</button>`}<div class="desc">${L ? 'Have: ' + Array.from({length:L},(_,i) => doctrineText(team,k,i+1)).join(' · ') + '<br>' : ''}${L < 4 ? 'Next: ' + doctrineText(team,k,nx) : ''}</div></div>`; }).join('');
+    return `<div class="card tech"><div><b>${TECH[k].n}</b> <span style="margin-left:6px">${[1,2,3,4].map(i => `<span class="pip ${L >= i ? 'on' : ''}"></span>`).join('')}</span></div>${L >= 4 ? '<span class="mut sm">Maxed</span>' : `<button class="btn sm" ${can_ ? priceAttrs(cost) : 'disabled'} data-act="research" data-k="${k}" data-rank="${nx}" ${can_ ? '' : `title="${esc(blocked)}"`}>Level ${nx} ${costHtml(cost)}</button>`}<div class="desc">${L ? 'Have: ' + Array.from({length:L},(_,i) => doctrineText(team,k,i+1)).join(' · ') + '<br>' : ''}${L < 4 ? 'Next: ' + doctrineText(team,k,nx) : ''}</div></div>`; }).join('');
 }
 const tradeDraft = () => ({type:'trade',give:{r:ui.trade.give,n:Number(ui.trade.gn)},get:{r:ui.trade.get,n:Number(ui.trade.wn)}});
 function refreshTrade(view){
@@ -3514,10 +3559,14 @@ function proposalRow(p,team,ok,cf){
     ${ok && !mine ? `<span class="sm mut" id="answer-note-${p.id}">${issue ? `${issue} Reject this offer or ask for a new one.` : ''}</span>` : ''}</div>`;
 }
 function panelDip(keepEditor = false){
-  const team = myTeam(), role = myRole(), ok = team && can(role, 'dip') && !S.win, now = Date.now(), cf = ceasefire(S, now);
+  const team = myTeam(), role = myRole(), now = Date.now(), cf = ceasefire(S, now);
+  // Diplomacy is drawn for every post. Without the portfolio the controls stay on
+  // screen, disabled, with the reason — a soldier is never left with a blank tab.
+  const dipBlock = !team ? 'Choose your post to negotiate.' : S.win ? 'Diplomacy is closed: the war has ended.' : !can(role,'dip') ? roleCannot(role,'dip') : '';
+  const ok = !dipBlock;
   const terms = cf && ok ? breakTerms(S,team) : null, pending=S.props.some(p=>p.open && p.type==='ceasefire' && p.from===team);
-  let h = `<div class="card" id="diplomacy-treaty"><h2 class="card-heading">Treaty</h2>${cf ? `<div>Ceasefire in force for <b id="treaty-minutes">${Math.ceil((cf.until - now) / 60000)}</b> more minutes. Neither side may attack the other.</div>${ok ? `<button class="btn danger sm" style="margin-top:8px" data-act="breakpact" data-until="${cf.until}" ${priceAttrs({gold:terms.gold})}>Tear it up · ${terms.gold}G, -10% attack for ${terms.minutes} min</button>` : ''}` : `<div class="mut sm">${pending?'Withdraw your open ceasefire proposal before sending another.':'No treaty. An accepted ceasefire pauses attacks between the two factions.'}</div>${ok ? `<div class="row" style="margin-top:8px">${[60, 180, 360].map(m => `<button class="btn sm" data-act="propose" data-type="ceasefire" data-mins="${m}" ${pending?'disabled':priceAttrs({}, 1)}>${m / 60}h ceasefire</button>`).join('')}</div>` : ''}`}</div>`;
-  const tr = ui.trade, trade = ok ? `<div class="card" id="trade-editor"><h2 class="card-heading">Trade offer · 1 command point</h2><div class="row"><span class="sm">Give</span><input type="number" min="1" id="tgn" aria-label="Amount to give" value="${esc(tr.gn)}" style="width:70px" data-chg="gn"><select id="tgr" aria-label="Resource to give" data-chg="give">${RK.map(r => `<option value="${r}" ${tr.give === r ? 'selected' : ''}>${RES[r]}</option>`).join('')}</select></div><div class="row" style="margin-top:6px"><span class="sm">Get&nbsp;</span><input type="number" min="1" id="twn" aria-label="Amount to receive" value="${esc(tr.wn)}" style="width:70px" data-chg="wn"><select id="twr" aria-label="Resource to receive" data-chg="get">${RK.map(r => `<option value="${r}" ${tr.get === r ? 'selected' : ''}>${RES[r]}</option>`).join('')}</select></div><button class="btn pri sm" style="margin-top:8px" id="trade-submit" data-act="propose" data-type="trade" aria-describedby="trade-note">Send offer</button><p class="sm mut" id="trade-note" role="status"></p></div>` : '';
+  let h = `<div class="card" id="diplomacy-treaty"><h2 class="card-heading">Treaty</h2>${cf ? `<div>Ceasefire in force for <b id="treaty-minutes">${Math.ceil((cf.until - now) / 60000)}</b> more minutes. Neither side may attack the other.</div>${ok ? `<button class="btn danger sm" style="margin-top:8px" data-act="breakpact" data-until="${cf.until}" ${priceAttrs({gold:terms.gold})}>Tear it up · ${terms.gold}G, -10% attack for ${terms.minutes} min</button>` : ''}` : `<div class="mut sm">${pending?'Withdraw your open ceasefire proposal before sending another.':'No treaty. An accepted ceasefire pauses attacks between the two factions.'}</div>${dipBlock ? `<div class="sm mut" role="status" style="margin-top:8px">${esc(dipBlock)}</div>` : ''}<div class="row" style="margin-top:8px">${[60, 180, 360].map(m => `<button class="btn sm" data-act="propose" data-type="ceasefire" data-mins="${m}" ${!ok || pending ? `disabled${!ok ? ` title="${esc(dipBlock)}"` : ''}` : priceAttrs({}, 1)}>${m / 60}h ceasefire</button>`).join('')}</div>`}</div>`;
+  const tr = ui.trade, trade = `<div class="card" id="trade-editor"><h2 class="card-heading">Trade offer · 1 command point</h2><div class="row"><span class="sm">Give</span><input type="number" min="1" id="tgn" aria-label="Amount to give" value="${esc(tr.gn)}" style="width:70px" data-chg="gn" ${ok ? '' : 'disabled'}><select id="tgr" aria-label="Resource to give" data-chg="give" ${ok ? '' : 'disabled'}>${RK.map(r => `<option value="${r}" ${tr.give === r ? 'selected' : ''}>${RES[r]}</option>`).join('')}</select></div><div class="row" style="margin-top:6px"><span class="sm">Get&nbsp;</span><input type="number" min="1" id="twn" aria-label="Amount to receive" value="${esc(tr.wn)}" style="width:70px" data-chg="wn" ${ok ? '' : 'disabled'}><select id="twr" aria-label="Resource to receive" data-chg="get" ${ok ? '' : 'disabled'}>${RK.map(r => `<option value="${r}" ${tr.get === r ? 'selected' : ''}>${RES[r]}</option>`).join('')}</select></div><button class="btn pri sm" style="margin-top:8px" id="trade-submit" data-act="propose" data-type="trade" aria-describedby="trade-note" ${ok ? '' : `disabled title="${esc(dipBlock)}"`}>Send offer</button>${ok ? '' : `<p class="sm mut" role="status">${esc(dipBlock)}</p>`}<p class="sm mut" id="trade-note" role="status"></p></div>`;
   const open = S.props.filter(p => p.open).reverse();
   const proposals = `<div class="card" id="diplomacy-proposals"><h2 class="card-heading">Proposals</h2>${open.map(p=>proposalRow(p,team,ok,cf)).join('') || '<div class="mut sm">Nothing on the table.</div>'}</div>`;
   if(keepEditor){
@@ -3703,7 +3752,7 @@ function panelRules(){
   <div class="card sm"><h3>Attacking</h3>Attack from a friendly garrison into an enemy or neutral province joined to it by one map line. Choose your units and a tactic. Mechanized units burn oil (1 per 2 armor, air or ships). Friendly moves also follow one map line. ${SEA_CROSSING} Strength comes from unit stats × your tech, then terrain, forts, a little luck. The side with more strength wins; losses fall on both.</div>
   <div class="card sm"><h3>Tactics beat postures</h3><div class="scroll"><table><tr><th></th>${hdr}</tr>${Object.keys(TACT).map(k => `<tr><td>${TACT[k].n}</td>${Object.keys(STANCES).map(s => `<td>×${MATRIX[k][s]}</td>`).join('')}</tr>`).join('')}</table></div><p class="mut" style="margin:6px 0 0">A tactic multiplies only the matching units. A defender's posture is hidden until you scout. Neutral lands have a fixed hidden posture.</p></div>
   <div class="card sm"><h3>The map</h3>Full world map: North America, Central America, the Caribbean, South America, Europe, Africa, the Middle East, Asia, Siberia and Oceania. Use the continent buttons at the top-left of the map or the World Nations &amp; Capitals directory to jump anywhere. Dashed lines are sea routes. ⚑ marks faction HQs (Berlin &amp; Nigeria); ◆ marks national capitals.</div>
-  <div class="card sm"><h3>Roles</h3><b>Leader</b>: commands attacks and appoints posts. Only the four staff chiefs can recruit, in any friendly province. The leader can fill six non-leader attack seats; chiefs count toward the six. Attack-only appointments keep their normal game role. <b>Chief of staff</b>: recruit, move, attack, fortify, posture, research, spies. <b>Diplomat</b>: treaties, trade, annexation, spies, sabotage. <b>Soldier</b>: field duty and spies. Leaders can reassign roles in the Council.</div>`;
+  <div class="card sm"><h3>Roles</h3><b>Leader</b>: commands attacks, raises troops and appoints posts. The leader and their four staff chiefs can all recruit, in any friendly province. The leader can fill six non-leader attack seats; chiefs count toward the six. Attack-only appointments keep their normal game role. <b>Chief of staff</b>: recruit, move, attack, fortify, posture, research, spies. <b>Diplomat</b>: treaties, trade, annexation, spies, sabotage. <b>Soldier</b>: field duty and spies. Leaders can reassign roles in the Council.</div>`;
 }
 let panelContext='', deferredPanel=false;
 function renderPanel(refreshBudget = true){
@@ -4019,6 +4068,8 @@ document.addEventListener('submit', e=>{
 });
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if(!el) return; const d = el.dataset, a = d.act;
+  // A disabled control still explains itself when pressed; it never sends an order.
+  if(el.disabled === true){ const why = el.getAttribute?.('title') || ''; if(why) toast(why, 'bad'); return; }
   if(a==='rooms'){
     creationIntent(null); atHome=true; accountBusy=false; accountError=''; M=PWASK=sel=null; const url=new URL(location.href);url.search=url.hash=''; history.replaceState(null,'',url.href);return boot();
   }
