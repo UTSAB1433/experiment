@@ -49,16 +49,21 @@ async function emptyRoom(tab, t) {
 }
 // The profile socket is answered like the real broker; `card` is whatever it retains.
 async function answerDirectory(tab, who, t, card) {
-  const prefix = 'lands-eot/profiles/v1/' + who.topic + '/';
-  // The lookup opens its own socket once the join leaves the room write lease.
-  for (let i = 0; i < 40; i++) {
-    if (tab.sockets.at(-1).sent.some(b => String.fromCharCode(...b).includes(prefix))) break;
-    await flush();
-    t.mock.timers.tick(75);
+  const prefix = 'lands-eot/profiles/v1/' + who.topic + '/',
+    readOn = socket => publications(socket).find(p => p.topic === prefix + 'read');
+  // The lookup opens its own socket once the join leaves the room write lease, and it
+  // publishes `read` only after the broker's CONNACK and SUBACK. Wait for that publish
+  // itself: matching the topic prefix would also match the CONNECT packet's client id.
+  let dir = null, read = null;
+  for (let i = 0; i < 80 && !read; i++) {
+    // The harness never opens a socket by itself: answer the CONNACK handshake on the
+    // lookup's own socket (the room's socket is `tab.sockets[0]`).
+    for (const socket of tab.sockets.slice(1)) if (socket.readyState === 0) socket.subscribe();
+    dir = tab.sockets.at(-1);
+    read = readOn(dir);
+    if (!read) { await flush(); t.mock.timers.tick(75); }
   }
-  const dir = tab.sockets.at(-1);
-  dir.subscribe();
-  const read = publications(dir).find(p => p.topic === prefix + 'read');
+  assert.ok(read, 'the join asked the directory for its card');
   dir.receive(publication(prefix + 'read', read.data));
   if (card) dir.receive(publication(prefix + 'profile', card));
   for (let i = 0; i < 80 && tab.game.busy; i++) {
