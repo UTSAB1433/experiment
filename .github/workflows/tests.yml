@@ -26,14 +26,15 @@ jobs:
         run: set -o pipefail && node --test 2>&1 | tee /tmp/test.log
       - name: Report the failing tests
         if: failure()
+        shell: bash
+        # Annotations are readable through the API even when job logs are not.
         run: |
-          {
-            echo "### Node ${{ matrix.node }} failures"
-            grep -E '^not ok' /tmp/test.log | head -20
-            echo '```'
-            grep -A12 '^not ok' /tmp/test.log | grep -E "error:|expected|actual|input" | head -20
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r name; do
+            echo "::error file=index.html,line=1,title=Node ${{ matrix.node }} failed::$name"
+          done < <(grep -E '^not ok' /tmp/test.log | head -10)
+          grep -E '^not ok' -A14 /tmp/test.log | grep -E 'error:' | head -10 | while IFS= read -r line; do
+            echo "::error file=index.html,line=2,title=reason::${line}"
+          done
       - name: Run serially too (catches timer/ordering coupling)
         run: node --test --test-concurrency=1
       - name: Whitespace check
