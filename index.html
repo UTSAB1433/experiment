@@ -1945,7 +1945,28 @@ function pauseRoom(status){
   authorityEpoch++; frontWatch?.reset(); mode = status;
   if(confirmed?.v === LEGACY_V && S && S.t !== confirmed.t) S = upgradeV6(confirmed,confirmed.t); // offline: as saved, not accrued income
   if(startingMap){ S = null; startingMap = false; } // a starting map is not a last-confirmed save
+  if(status === 'waiting'){ if(!waitingSince) waitingSince = Date.now(); } else if(status !== 'slow') waitingSince = 0;
+  scheduleReread();
 }
+// A relay that answers once with nothing must not end the search for good: free
+// brokers drop retained topics and reconnect on their own schedule. While the room
+// is paused for a missing save, re-read the source on a widening interval instead of
+// leaving the player on a screen that cannot change by itself.
+let waitingSince = 0, rereadTimer = null;
+const REREAD_MS = [1500, 3000, 6000, 12000, 20000];
+function scheduleReread(){
+  if(rereadTimer || atHome || badAddress || !db || !(mode === 'waiting' || mode === 'slow')) return;
+  const step = Math.min(Math.floor(Math.max(0, Date.now() - (waitingSince || Date.now())) / 20000), REREAD_MS.length - 1);
+  rereadTimer = setTimeout(() => {
+    rereadTimer = null;
+    if(atHome || !db || busy || !(mode === 'waiting' || mode === 'slow')) return;
+    if(networkOffline){ scheduleReread(); return; }
+    try{ NET.reconnect ? NET.reconnect() : boot(); }catch(_){ scheduleReread(); }
+  }, REREAD_MS[step]);
+}
+// The only copy this device may put back on a source that holds nothing: a save it
+// actually confirmed (or an autosave of the same campaign), never a preview board.
+const keptCopy = () => [confirmed, loadAutosave(), backup].find(st => st && validSave(st) && matchesRules(st)) || null;
 function scopedKey(){ return wireRoom()+'|'+backend+(backend === 'mqtt' ? '|'+relayPin : ''); }
 const relayPref = () => 'eot-relay:v1:'+wireRoom();
 function useCacheScope(){
@@ -2105,6 +2126,11 @@ function nextRevision(rev){
   return rev + 1;
 }
 const matchesRules = st => st?.ruleset === MASTERY_RULES;
+// Two saves belong to the same campaign only if the room's own creation stamp and
+// commander agree. A republished backup is allowed to be older than what the relay
+// lost, never to be a different game that happens to share the room name.
+const sameCampaign = (a,b) => !!a && !!b && !!a.created && a.created === b.created && a.owner === b.owner
+  && (!a.ruleset || !b.ruleset || a.ruleset === b.ruleset);
 function loadLiveCache(room){
   try{
     const p = JSON.parse(localStorage.getItem('eot-live-state:' + room));
@@ -2131,6 +2157,18 @@ function createMqttDb(room){
     if(bc) try{ bc.postMessage({sub, obj}); }catch(e){}
   };
   const confirmedHere = () => !!active?.record && !active.invalid && active.record.rev >= active.highRev && active.record.rev >= requiredRevision(active.record);
+  // Every broker answered the same empty room. Say so once, from the app's own reason
+  // text, so the panel can explain why the copy it holds can be published back.
+  function reportMissing(){
+    if(dead || conflict || active?.record) return;
+    const floor = requiredRevision(null);
+    if(!floor && !(backup?.rev > 0)) return;
+    pauseRoom('waiting');
+    waitReason = floor
+      ? `This room’s save is no longer stored on the relay. This device still holds revision #${floor}; nothing was lost. Publishing this device’s copy reopens the room.`
+      : 'Waiting for the room’s own confirmed save.';
+    renderAll();
+  }
   const notify = () => { if(active) emitSnap(active.invalid ? {} : active.record); };
   function handleMsg(c, sub, msg, retained = false){
     if(sub === 'muster'){ if(c && c === active && !retained && confirmedHere()) frontWatch?.receive(msg); return; }
@@ -2206,17 +2244,33 @@ function createMqttDb(room){
     const probes = [...clients]; if(probes.some(c => !c.done)) return;
     const copies = probes.filter(c => c.present), high = Math.max(0,...copies.map(c => c.record?.rev || 0));
     const incomplete = probes.length !== Object.keys(RELAYS).length || probes.some(c => !c.present && !c.echoed);
-    // A pinned relay that answers but has no save at all is not the whole truth: the
-    // room may live on another public broker. When this device (or a peer warning) is
-    // evidence that a save existed, look everywhere before telling the player to wait.
-    const evidence = (backup?.rev || 0) > 0 || floors.size > 0;
-    if(!copies.length && !widened && incomplete && evidence){
-      widened = true; idleRounds = PROBE_AFTER; // next round probes every relay
+    const highFloor = Math.max(0,...floors.values());
+    // A relay that answers but holds no save is not proof the campaign is gone: free
+    // brokers drop retained topics. While this device or a peer knows a revision, widen
+    // once per connection episode to every public broker before telling the player to
+    // wait; scheduleReread then asks again on a widening interval, so a topic that
+    // comes back is picked up without a reload.
+    const evidence = (backup?.rev || 0) > 0 || highFloor > 0 || (confirmed?.rev || 0) > 0;
+    if(!copies.length && evidence && incomplete && !widened){
+      widened = true; idleRounds = PROBE_AFTER; // probe every relay on this and later rounds
       for(const c of clients) discard(c);
       NET.transport = 'This relay has no save. Checking the other public relays…'; renderAll();
       clearTimeout(retryTimer); retryTimer = setTimeout(connect, RETRY_MS); return;
     }
-    if(!relayPin && ((!copies.length && incomplete) || Math.max(0,...floors.values()) > high)){
+    // Every broker answered and all agree the room is empty. That is an answer, not a
+    // loading state: stop the race, keep the confirmed copy, and tell reportMissing why.
+    if(copies.length === probes.length && !copies.length){
+      for(const c of clients) if(c !== probes[0]) discard(c);
+      active = probes[0]; relayPin = active.id; useCacheScope();
+      NET.status = 'live'; NET.transport = 'MQTT (' + active.id + ') · no save stored';
+      kaTimer = setInterval(() => {
+        const c = active; if(!c) return;
+        pongTimer = setTimeout(() => fail(c),10000); send(c,new Uint8Array([0xC0,0]));
+      },20000);
+      reportMissing();
+      return;
+    }
+    if(!relayPin && ((!copies.length && incomplete) || highFloor > high)){
       mode = 'waiting'; waitReason = 'Relay discovery is incomplete. No new board will be created from silence. Use your group’s exact Room invite or reconnect.';
       renderAll(); clearTimeout(retryTimer); retryTimer = setTimeout(connect,4000); return;
     }
@@ -2358,6 +2412,25 @@ function createMqttDb(room){
     get canInitialize(){ return active?.id === 'emqx' && !!active.echoed && !active.present && !active.highRev; },
     get seenRevision(){ return active?.highRev || 0; },
     get hasLiveState(){ return confirmedHere(); },
+    // A backup may be republished over a source that holds nothing at all. The record
+    // must still be the same campaign, and the new revision must not claim a number
+    // another device already used for a different save.
+    allowsRepublish(copy){
+      const where = active;
+      return !!where && where.echoed === true && !where.present && !where.highRev && !where.invalid && !conflict
+        && validSave(copy) && sameCampaign(copy,backup || confirmed);
+    },
+    async republish(copy){
+      const where = active;
+      if(!where || !where.echoed || where.present || where.highRev || where.invalid || where.ws.readyState !== 1) throw Error('The relay changed while republishing. Reconnect and check the room.');
+      await new Promise((resolve, reject) => {
+        const finish = ok => { clearTimeout(timer); where.pendingSave = null; ok ? resolve() : reject(Error('The relay did not confirm the republished save.')); };
+        const timer = setTimeout(() => finish(false), DIAL_MS);
+        where.pendingSave = {json:JSON.stringify(copy), finish};
+        try{ publish(where, 'state', copy, true); }catch(e){ finish(false); }
+      });
+      if(!dead) notify();
+    },
     doc(path){
       let source, base;
       if(path === 'game/lock') return {acquire:({holder,ttlMs}) => acquireBrokerLease(active,holder,Math.min(LEASE_MS,ttlMs || LEASE_MS))};
@@ -2471,6 +2544,20 @@ function createFirebaseDb(fbBase, room){
     },
     get canInitialize(){ return !dead && empty; },
     get hasLiveState(){ return !dead && !!observed && observed.rev >= requiredRevision(observed); },
+    allowsRepublish(copy){
+      return !dead && empty && !streaming && validSave(copy) && sameCampaign(copy,backup || confirmed) && !(observed && observed.rev > 0);
+    },
+    async republish(copy){
+      if(!(!dead && empty && !streaming && validSave(copy) && sameCampaign(copy,backup || confirmed) && !(observed && observed.rev > 0))) throw Error('The room changed while republishing. Review it and retry.');
+      // Ask Firebase whether the room is still empty, then write only if that ETag holds.
+      const head = await fetch(base + '/state.json', {cache:'no-store', headers:{'X-Firebase-ETag':'true'}});
+      if(!head.ok) throw Error('Could not read the room before publishing. Firebase HTTP ' + head.status);
+      const tag = head.headers.get('etag');
+      if((await head.json()) != null) throw Error('This database holds a save again. Nothing was overwritten.');
+      const r = await fetch(base + '/state.json', {method:'PUT', headers: tag ? {'if-match':tag} : {}, body:JSON.stringify(copy)});
+      if(!r.ok) throw Error(r.status === 412 ? 'Another device wrote this room first. Nothing was overwritten.' : 'Firebase HTTP ' + r.status);
+      if(!dead) live(copy);
+    },
     doc(path){
       if(path === 'game/lock') return {
         async acquire({holder, ttlMs}){
@@ -2925,6 +3012,7 @@ function createSharedDb(cap,wire){
   const store = {
     get canInitialize(){return !dead && empty;},
     get hasLiveState(){return !dead && !!current && current.rev >= requiredRevision(current);},
+    allowsRepublish(){ return false; }, // a shared workspace is rewritten by its owner, never by a browser
     doc(path){
       const ref = doc(path); if(path !== 'game/state') return ref;
       let readAt;
@@ -2993,7 +3081,11 @@ async function boot(){
     if(st ? (!store.hasLiveState || st.rev < requiredRevision(st)) : !canStartEmpty()){
       pauseRoom('waiting');
       const floor = requiredRevision(st);
-      waitReason = floor ? `Waiting for revision ${floor} or later. This source reported ${st ? 'revision '+st.rev : 'no confirmed save'}. Check your group’s Room invite; local backups have not been published.` : 'Waiting for the room’s own confirmed save.';
+      const back = keptCopy(), missing = !st && !floor;
+      waitReason = !floor ? 'Waiting for the room’s own confirmed save.'
+        : st ? `Waiting for revision ${floor} or later. This source reported revision ${st.rev}.`
+        : back ? `This room’s save is no longer stored on ${via === 'firebase' ? 'this Firebase database' : 'the relay'}. This device still holds revision #${back.rev}${back.t ? ', confirmed here on ' + new Date(back.t).toLocaleString() : ''}; nothing was lost. Publishing this device’s copy reopens the room.`
+        : `This room has no save on the relay. The room’s last confirmed revision ${floor} is not stored here, and this device holds no copy of it. Open your group’s Room invite that includes the save, or restore a backup from Room.`;
       renderAll(); return;
     }
     // Same revision is not proof of identical inventories. Quarantine the fork;
@@ -3006,7 +3098,7 @@ async function boot(){
       waitReason = `Two saves disagree at revision ${st.rev}. Orders are paused. You can export both copies from Room.`;
       renderAll(); return;
     }
-    conflictCopy = null; mode = 'live'; waitReason = '';
+    conflictCopy = null; mode = 'live'; waitReason = ''; waitingSince = 0; clearTimeout(rereadTimer); rereadTimer = null;
     if(st){
       if(wasLive && wasSaved && sameSave(confirmed,st,via === 'firebase')) return;
       if(st.v === LEGACY_V && (!confirmed || confirmed.created !== st.created)) cutoverAt = Date.now();
@@ -3102,7 +3194,8 @@ function roomPillHtml(){
   const n = onlineList().length;
   const live = mode === 'live', offline = NET.status === 'off';
   if(badAddress) return '<span class="roompill">No campaign selected</span>';
-  const lbl = live ? (sawSavedRoom ? `Live · #${S?.rev ?? minRev}` : 'Empty room') : offline ? 'Offline' : 'Syncing…';
+  const lbl = live ? (sawSavedRoom ? `Live · #${S?.rev ?? minRev}` : 'Empty room') : offline ? 'Offline'
+    : mode === 'waiting' && keptCopy() && db?.allowsRepublish?.(keptCopy()) === true ? `Save missing · #${keptCopy().rev} here` : 'Syncing…';
   return `<button class="btn sm roompill" data-act="room" title="${esc(NET.transport)} · ${n} connected"><span class="sdot ${live ? 'live' : offline ? 'off' : 'conn'}"></span><span>Mastery · ${esc(ROOM)} · ${lbl}</span></button>`;
 }
 function syncText(){
@@ -3767,12 +3860,21 @@ function renderPanel(refreshBudget = true){
     $('#panel').innerHTML = `<section class="card"><h3>Choose the shared copy</h3><p class="sm">Nothing was merged or overwritten. Ask your friend for their Room invite, or select the relay and revision you recognize, then share its link.</p><div class="row">${relayChoices.map(c => `<button class="btn" data-act="pickrelay" data-id="${c.id}" ${c.rev ? '' : 'disabled'}>${c.id} · ${c.rev ? 'revision '+c.rev : 'unreadable'}</button>`).join('')}</div></section>`; return;
   }
   if(!S || !liveBoard()){
-    // Never leave a returning player at a dead end: say the save is safe, and offer
-    // both a local copy and the room panel where a backup can be exported.
-    const kept = confirmed || loadAutosave() || backup;
-    $('#panel').innerHTML = `<section class="card"><h3>Waiting for the live room</h3><p class="sm">${esc(syncText())}</p>
-      ${kept?`<p class="sm mut">This device last confirmed revision #${kept.rev}${kept.t ? ' on ' + new Date(kept.t).toLocaleString() : ''}. Nothing has been lost; an order is only refused until the relay confirms again.</p>`:''}
-      <div class="row"><button class="btn sm" data-act="reconnect">Reconnect</button><button class="btn sm" data-act="room">Room &amp; backups</button>${kept?'<button class="btn sm" data-act="copysave">Copy save JSON</button>':''}<button class="btn sm" data-act="rooms">Back to rooms</button></div></section>`; return;
+    // Never leave a returning player at a dead end: say what this device still holds,
+    // and — when the room's copy is genuinely gone — offer to put it back. The control
+    // is always drawn, disabled with its reason when the source will not accept it.
+    const kept = keptCopy(), canPub = !!kept && db?.allowsRepublish?.(kept) === true;
+    // The reason line already names the held revision and its date when it can be republished.
+    const keptMissing = kept && /still holds revision/.test(waitReason || '');
+    const whyNot = !kept ? 'This device holds no confirmed copy of this room, so there is nothing to publish. Open the Room invite that includes the save, or import a backup.' : mode === 'incompatible' ? 'This room’s address or save is unreadable, so nothing will be written to it.'
+      : mode === 'local' || NET.status === 'off' ? 'The relay is not reachable yet. Reconnect first.'
+      : mode === 'conflict' ? 'Two relays disagree; choose a copy before publishing.'
+      : via === 'shared' ? 'A shared workspace is repaired by its owner, not by this browser.'
+      : 'The relay still holds a newer save, or another device is writing. Publishing is only offered when the room is empty.';
+    $('#panel').innerHTML = `<section class="card"><h3>Waiting for the live room</h3><p class="sm" role="status">${esc(syncText())}</p>
+      ${kept && !keptMissing?`<p class="sm mut">This device last confirmed revision #${kept.rev}${kept.t ? ' on ' + new Date(kept.t).toLocaleString() : ''}. Nothing has been lost; an order is only refused until the room confirms again.</p>`:''}
+      <div class="row"><button class="btn sm" data-act="reconnect">Reconnect</button><button class="btn sm" data-act="republish" ${canPub ? '' : `disabled title="${esc(whyNot || 'Publishing is not possible yet.')}" aria-describedby="republish-note"`}>Publish this device’s copy</button><button class="btn sm" data-act="room">Room &amp; backups</button>${kept?'<button class="btn sm" data-act="copysave">Copy save JSON</button>':''}<button class="btn sm" data-act="rooms">Back to rooms</button></div>
+      <p class="sm mut" id="republish-note" role="status">${esc(canPub ? 'The relay confirms this room is empty, so publishing your copy is safe: it only fills a room that holds no save. Asking the other way round is never automatic — you choose it.' : whyNot)}</p></section>`; return;
   }
   const sc = root.scrollTop, focused = same && root.contains(el) && el;
   if(same && tab === 'dip' && root.querySelector?.('#trade-editor')) panelDip(true);
@@ -4168,6 +4270,27 @@ document.addEventListener('click', e => {
     try{localStorage.removeItem('eot-fb:'+ROOM);}catch(_){} return navigate(ROOM,'mqtt');
   }
   if(a === 'reconnect'){ if(NET.reconnect) NET.reconnect(); toast('Reconnecting to war room…'); return; }
+  if(a === 'republish'){
+    const copy = keptCopy(), store = db;
+    if(!copy) return toast('This device holds no confirmed copy of this room to publish.', 'bad');
+    if(!store?.allowsRepublish || !store.allowsRepublish(copy)) return toast('Publishing is not possible yet: ' + (mode === 'local' ? 'the relay is not reachable. Reconnect first.' : 'the room changed. Reconnect and check it again.'), 'bad');
+    if(busy) return toast('An order is still being confirmed. Try again in a moment.');
+    busy = true; renderAll();
+    (async () => {
+      try{
+        // Give the device its own revision, then let the room adopt exactly this copy.
+        // A public relay can lose a retained topic, but it cannot invent a campaign:
+        // the stamp and commander must match the copy this device confirmed.
+        const next = {...clone(copy), rev: nextRevision(Math.max(copy.rev, minRev)), origin: TAB};
+        delete next.cutoverAt;
+        await store.republish(next);
+        if(store !== db) return;
+        toast('Revision #' + next.rev + ' published. Asking the relay to confirm it…', 'win');
+      }catch(err){ if(store === db) toast('Could not publish the copy: ' + (err.message || err), 'bad'); }
+      finally{ if(store === db){ busy = false; NET.reconnect ? NET.reconnect() : boot(); } }
+    })();
+    return;
+  }
   if(a === 'copysave'){
     const data = confirmed || backup || preUpdateBackup;
     if(!data) return toast('No confirmed save on this device yet.', 'bad');
