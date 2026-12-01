@@ -1890,6 +1890,7 @@ function checkIdle(){
 const TAB = Math.random().toString(36).slice(2, 10);
 const validRoom = r => typeof r === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(r);
 const RELAYS = {emqx:'wss://broker.emqx.io:8084/mqtt', hivemq:'wss://broker.hivemq.com:8884/mqtt', mosquitto:'wss://test.mosquitto.org:8081/mqtt'};
+const DEFAULT_FIREBASE = 'https://world-war-2-5c642-default-rtdb.asia-southeast1.firebasedatabase.app';
 const appPath = path => path.replace(/\/(?:index\.html)?$/i,'');
 const LAST_ROOM = 'eot-last-room:v1:' + appPath(location.pathname);
 function readPref(key){ try{ return localStorage.getItem(key); }catch(_){ return null; } }
@@ -4259,7 +4260,8 @@ document.addEventListener('click', e => {
   if(a === 'joinroom') return openCode($('#roomin'));
   if(a === 'newroom'){
     creationIntent('war-'+randomHex(6));
-    return navigate(creatingRoom,'mqtt','','emqx');
+    putPref('eot-fb:'+creatingRoom, DEFAULT_FIREBASE);
+    return navigate(creatingRoom,'firebase',DEFAULT_FIREBASE);
   }
   if(a === 'savefb'){
     const fb = firebaseRoot($('#fbin').value);

@@ -629,7 +629,8 @@ test('enlistment cannot follow an in-flight password check into a different room
   tab.$('#enlt').value = 'reich';
   tab.$('#enlpw').value = 'fixture-only';
   const enlist = tab.click('enlist');
-  tab.click('newroom');
+  tab.$('#roomin').value = 'war-000000000002';
+  tab.click('joinroom');
   const r = tab.sockets.at(-1);
   r.subscribe();
   r.message('state', saved(4));
